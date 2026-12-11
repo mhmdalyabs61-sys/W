@@ -95,7 +95,7 @@ async def on_message(message):
                         "Content-Type": "application/json"
                     },
                     json={
-                        "model": "meta-llama/llama-3.3-70b-instruct:free",
+                        "model": "openrouter/free",
                         "messages": [
                             {"role": "system", "content": SYSTEM_INSTRUCTION},
                             {"role": "user", "content": clean_content}
