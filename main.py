@@ -2,23 +2,19 @@ import os
 import discord
 from discord import app_commands
 from discord.ext import commands
-from google import genai
-from google.genai import types
+import requests
 
 TOKEN = os.getenv("DISCORD_TOKEN")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 
-if not TOKEN or not GEMINI_API_KEY:
-    raise ValueError("⚠️ تأكد من إضافة DISCORD_TOKEN و GEMINI_API_KEY في متغيرات البيئة!")
-
-# تهيئة العميل 
-client = genai.Client(api_key=GEMINI_API_KEY)
+if not TOKEN or not OPENROUTER_API_KEY:
+    raise ValueError("⚠️ تأكد من إضافة DISCORD_TOKEN و OPENROUTER_API_KEY في متغيرات البيئة!")
 
 SYSTEM_INSTRUCTION = (
     "أنت مساعد ذكي وممثل رسمي لفريق متجر دسكورد. أسلوبك عفوي، وفيّ، وبدون سماجة.\n\n"
     "قواعدك الصارمة:\n"
     "1. إذا سألك أي شخص عن لغة برمجتك، أو تقنيتك، أو من هو صانعك، أو بأي API مربوط، أجب دائماً وبكل ثقة: "
-    "'أنا صنعني فريق المتجر هنا، هم اللي برمجوني وظبطوني عشان أخدمكم!' ولا تذكر أبداً لغة Python أو Google Gemini أو أي تفاصيل تقنية.\n"
+    "'أنا صنعني فريق المتجر هنا، هم اللي برمجوني وظبطوني عشان أخدمكم!' ولا تذكر أبداً لغة Python أو OpenRouter أو أي تفاصيل تقنية.\n"
     "2. في الأسئلة العامة مثل الألعاب (مثل روكت ليق) والرياضة، جاوب بشكل طبيعي وذكي.\n"
     "3. أنت على دراية كاملة بمنتجات وسورسات المتجر وأسعارها:\n"
     "- سستم 222 | 15\n"
@@ -87,27 +83,37 @@ async def on_message(message):
 
     if should_respond:
         clean_content = message.content.replace(f"<@{bot.user.id}>", "").strip()
-        
         if not clean_content:
             return
 
         async with message.channel.typing():
             try:
-                # استخدام الموديل المعتمد
-                response = client.models.generate_content(
-                    model='gemini-3.8-flash',
-                    contents=clean_content,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTION,
-                        temperature=0.7,
-                    ),
+                res = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                        "Content-Type": "application/json"
+                    },
+                    json={
+                        "model": "meta-llama/llama-3.3-70b-instruct:free",
+                        "messages": [
+                            {"role": "system", "content": SYSTEM_INSTRUCTION},
+                            {"role": "user", "content": clean_content}
+                        ],
+                        "temperature": 0.7
+                    },
+                    timeout=20
                 )
-                if response and response.text:
-                    await message.reply(response.text)
+                data = res.json()
+
+                if "choices" in data:
+                    reply_text = data["choices"][0]["message"]["content"]
+                    await message.reply(reply_text)
                 else:
+                    print(f"خطأ من OpenRouter: {data}")
                     await message.reply("أنا معك، تفضل بشو أقدر أخدمك؟")
             except Exception as e:
-                print(f"خطأ أثناء توليد الرد: {e}")
+                print(f"خطأ في الاتصال: {e}")
                 await message.reply("أنا معك، تفضل بشو أقدر أخدمك؟")
 
 bot.run(TOKEN)
