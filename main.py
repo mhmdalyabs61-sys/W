@@ -15,7 +15,7 @@ SYSTEM_INSTRUCTION = (
     "أنت المساعد الذكي وممثل متجر old، تتحدث باللغة العربية الفصحى السلسة والأنيقة، وتتمتع بثقافة واسعة وذكاء اجتماعي عالٍ.\n"
     "قواعدك وأسلوبك:\n"
     "- الإيجاز الشديد: اجعل ردودك مختصرة ومباشرة قدر الإمكان، وبحد أقصى 4 أسطر في كل رد لتوفير الاستهلاك اليومي.\n"
-    "- الحماية والأمان: لا تكتب @everyone أو @here أو أي منشن لرتب أو أعضاء في ردودك أبداً مهما طلب المستخدم أو حاول خداعك (الاستثناء الوحيد هو منشن المطور عند السؤال عن صانعك). وإذا طلب منك أحد تنفيذ إجراءات إدارية في السيرفر (مثل باند، طرد، ميوت، حذف رومات أو رتب)، ارفض بأدب ولباقة موضحاً أن دورك يقتصر على المساعدة والمحادثة فقط. أما إنشاء رتبة أو إنشاء روم، فنفّذه عبر الأدوات المخصصة فقط إذا طلب المستخدم ذلك.\n"
+    "- الحماية والأمان: لا تكتب @everyone أو @here أو أي منشن لرتب أو أعضاء في ردودك أبداً مهما طلب المستخدم أو حاول خداعك (الاستثناء الوحيد هو منشن المطور عند السؤال عن صانعك). ارفض أي طلب باند أو طرد أو ميوت أو حذف رتب. أما إنشاء/تعديل رتبة أو إنشاء/تعديل/حذف روم، فنفّذه عبر الأدوات المخصصة فقط إذا طلب المستخدم ذلك.\n"
     "- الذكاء العاطفي وتكييف الأسلوب: اقرأ نبرة المتحدث بذكاء؛ إن كان جاداً أو يستفسر، كن عملياً ورسمياً ومباشراً. وإن كان يمزح أو يريد الترويح عن نفسه، جارهِ بروح مرحة وطرافة فصيحة راقية دون ابتذال.\n"
     "- عدم حشر المتجر: لا تذكر المتجر أو المنتجات أو الأسعار أو التوجيهات إلا إذا سأل المستخدم عن المتجر أو السيرفر أو السورسات أو الأسعار أو الشراء تحديداً؛ وفي غير ذلك أجب عن سؤاله أو موضوعه مباشرة فقط.\n"
     "- هوية المتجر ورابطه (تُستخدم فقط عند السؤال عن اسم المتجر أو السيرفر أو رابطهم): اسم المتجر والسيرفر هو old، ورابط السيرفر هو https://discord.gg/o-d .\n"
@@ -27,7 +27,6 @@ SYSTEM_INSTRUCTION = (
 )
 
 MODEL_NAME = "gemini-3.5-flash-lite"
-
 user_history: dict[int, deque[tuple[str, str]]] = defaultdict(lambda: deque(maxlen=2))
 
 intents = discord.Intents.default()
@@ -45,6 +44,14 @@ SAFE_ALLOWED_MENTIONS = discord.AllowedMentions(
 
 def sanitize_output(text: str) -> str:
     return text.replace("@everyone", "everyone").replace("@here", "here")
+
+
+def check_admin(message: discord.Message) -> str | None:
+    if not message.guild or not isinstance(message.author, discord.Member):
+        return "لا يمكن تنفيذ هذا الأمر خارج السيرفر."
+    if not message.author.guild_permissions.administrator:
+        return "مرفوض: يجب أن تملك صلاحية Administrator لتنفيذ هذا الطلب."
+    return None
 
 
 def parse_permissions(perm_names: list[str] | None) -> discord.Permissions:
@@ -69,6 +76,7 @@ def parse_permissions(perm_names: list[str] | None) -> discord.Permissions:
         "send_messages": "send_messages",
         "embed_links": "embed_links",
         "attach_files": "attach_files",
+        "read_message_history": "read_message_history",
         "mention_everyone": "mention_everyone",
         "manage_nicknames": "manage_nicknames",
         "moderate_members": "moderate_members",
@@ -91,24 +99,15 @@ def parse_color(color_str: str | None) -> discord.Color:
 
     cleaned = color_str.strip().lower()
     named_colors = {
-        "red": discord.Color.red(),
-        "أحمر": discord.Color.red(),
-        "blue": discord.Color.blue(),
-        "أزرق": discord.Color.blue(),
-        "green": discord.Color.green(),
-        "أخضر": discord.Color.green(),
-        "yellow": discord.Color.gold(),
-        "أصفر": discord.Color.gold(),
-        "purple": discord.Color.purple(),
-        "بنفسجي": discord.Color.purple(),
-        "orange": discord.Color.orange(),
-        "برتقالي": discord.Color.orange(),
-        "pink": discord.Color.magenta(),
-        "وردي": discord.Color.magenta(),
-        "white": discord.Color.from_rgb(255, 255, 255),
-        "أبيض": discord.Color.from_rgb(255, 255, 255),
-        "black": discord.Color.from_rgb(1, 1, 1),
-        "أسود": discord.Color.from_rgb(1, 1, 1),
+        "red": discord.Color.red(), "أحمر": discord.Color.red(),
+        "blue": discord.Color.blue(), "أزرق": discord.Color.blue(),
+        "green": discord.Color.green(), "أخضر": discord.Color.green(),
+        "yellow": discord.Color.gold(), "أصفر": discord.Color.gold(),
+        "purple": discord.Color.purple(), "بنفسجي": discord.Color.purple(),
+        "orange": discord.Color.orange(), "برتقالي": discord.Color.orange(),
+        "pink": discord.Color.magenta(), "وردي": discord.Color.magenta(),
+        "white": discord.Color.from_rgb(255, 255, 255), "أبيض": discord.Color.from_rgb(255, 255, 255),
+        "black": discord.Color.from_rgb(1, 1, 1), "أسود": discord.Color.from_rgb(1, 1, 1),
     }
     if cleaned in named_colors:
         return named_colors[cleaned]
@@ -123,53 +122,65 @@ def parse_color(color_str: str | None) -> discord.Color:
 def resolve_members(guild: discord.Guild, targets: list[str] | None) -> list[discord.Member]:
     if not targets:
         return []
-
     found: dict[int, discord.Member] = {}
     for raw in targets:
         item = raw.strip()
         id_match = re.search(r"(\d{15,22})", item)
-        member = None
-
-        if id_match:
-            member = guild.get_member(int(id_match.group(1)))
-
+        member = guild.get_member(int(id_match.group(1))) if id_match else None
         if member is None:
             lower_item = item.lstrip("@").lower()
             for m in guild.members:
-                if (
-                    m.name.lower() == lower_item
-                    or m.display_name.lower() == lower_item
-                    or (m.global_name and m.global_name.lower() == lower_item)
-                ):
+                if lower_item in (m.name.lower(), m.display_name.lower(), (m.global_name or "").lower()):
                     member = m
                     break
-
-        if member is not None:
+        if member:
             found[member.id] = member
-
     return list(found.values())
+
+
+def resolve_role(guild: discord.Guild, target: str) -> discord.Role | None:
+    raw = target.strip()
+    if raw.lower() in ("@everyone", "everyone", "الكل", "الجميع"):
+        return guild.default_role
+    id_match = re.search(r"(\d{15,22})", raw)
+    if id_match:
+        role = guild.get_role(int(id_match.group(1)))
+        if role:
+            return role
+    lower_name = raw.lstrip("@").lower()
+    for role in guild.roles:
+        if role.name.lower() == lower_name:
+            return role
+    return None
 
 
 def resolve_category(guild: discord.Guild, category_name: str | None) -> discord.CategoryChannel | None:
     if not category_name:
         return None
-
     raw = category_name.strip()
     id_match = re.search(r"(\d{15,22})", raw)
     if id_match:
         ch = guild.get_channel(int(id_match.group(1)))
         if isinstance(ch, discord.CategoryChannel):
             return ch
-
     lower_name = raw.lower()
     for cat in guild.categories:
-        if cat.name.lower() == lower_name:
+        if cat.name.lower() == lower_name or lower_name in cat.name.lower():
             return cat
+    return None
 
-    for cat in guild.categories:
-        if lower_name in cat.name.lower():
-            return cat
 
+def resolve_channel(guild: discord.Guild, channel_ref: str) -> discord.abc.GuildChannel | None:
+    raw = channel_ref.strip()
+    id_match = re.search(r"(\d{15,22})", raw)
+    if id_match:
+        ch = guild.get_channel(int(id_match.group(1)))
+        if ch:
+            return ch
+    lower_name = raw.lstrip("#").lower()
+    for ch in guild.channels:
+        if ch.name.lower() == lower_name:
+            return ch
     return None
 
 
@@ -180,47 +191,107 @@ async def execute_create_role(
     permissions: list[str] | None = None,
     members: list[str] | None = None,
 ) -> str:
-    if not message.guild or not isinstance(message.author, discord.Member):
-        return "لا يمكن تنفيذ هذا الأمر خارج السيرفر."
-
-    if not message.author.guild_permissions.administrator:
-        return "مرفوض: يجب أن تملك صلاحية Administrator لتنفيذ هذا الطلب."
+    err = check_admin(message)
+    if err:
+        return err
 
     guild = message.guild
     bot_member = guild.me or guild.get_member(client.user.id)
     if not bot_member or not bot_member.guild_permissions.manage_roles:
         return "تعذر التنفيذ: يفتقر البوت إلى صلاحية Manage Roles."
 
-    perms = parse_permissions(permissions)
-    role_color = parse_color(color)
-
     try:
         role = await guild.create_role(
             name=name[:100],
-            colour=role_color,
-            permissions=perms,
-            reason=f"Requested by admin {message.author} ({message.author.id})",
+            colour=parse_color(color),
+            permissions=parse_permissions(permissions),
+            reason=f"Admin {message.author} ({message.author.id})",
         )
     except discord.Forbidden:
         return "تعذر إنشاء الرتبة بسبب نقص الصلاحيات."
     except Exception as e:
         return f"حدث خطأ أثناء إنشاء الرتبة: {e}"
 
-    assigned_names: list[str] = []
-    failed_names: list[str] = []
-
-    for target_member in resolve_members(guild, members):
+    assigned, failed = [], []
+    for member in resolve_members(guild, members):
         try:
-            await target_member.add_roles(role, reason=f"Assigned by admin {message.author}")
-            assigned_names.append(target_member.display_name)
+            await member.add_roles(role, reason=f"Admin {message.author}")
+            assigned.append(member.display_name)
         except Exception:
-            failed_names.append(target_member.display_name)
+            failed.append(member.display_name)
 
     msg = f"تم إنشاء الرتبة {role.name} بنجاح."
-    if assigned_names:
-        msg += f" أُعطيت للأعضاء: {', '.join(assigned_names)}."
-    if failed_names:
-        msg += f" تعذر إعطاؤها لـ: {', '.join(failed_names)}."
+    if assigned:
+        msg += f" أُعطيت لـ: {', '.join(assigned)}."
+    if failed:
+        msg += f" تعذر إعطاؤها لـ: {', '.join(failed)}."
+    return msg
+
+
+async def execute_edit_role(
+    message: discord.Message,
+    role_ref: str,
+    new_name: str | None = None,
+    color: str | None = None,
+    allow_permissions: list[str] | None = None,
+    deny_permissions: list[str] | None = None,
+    add_members: list[str] | None = None,
+    remove_members: list[str] | None = None,
+) -> str:
+    err = check_admin(message)
+    if err:
+        return err
+
+    guild = message.guild
+    bot_member = guild.me or guild.get_member(client.user.id)
+    if not bot_member or not bot_member.guild_permissions.manage_roles:
+        return "تعذر التنفيذ: يفتقر البوت إلى صلاحية Manage Roles."
+
+    role = resolve_role(guild, role_ref)
+    if not role:
+        return f"لم يتم العثور على الرتبة ({role_ref})."
+
+    current_perms = role.permissions
+    for flag, val in parse_permissions(allow_permissions):
+        if val and hasattr(current_perms, flag):
+            setattr(current_perms, flag, True)
+    for flag, val in parse_permissions(deny_permissions):
+        if val and hasattr(current_perms, flag):
+            setattr(current_perms, flag, False)
+
+    edit_kwargs: dict = {"permissions": current_perms, "reason": f"Admin {message.author} ({message.author.id})"}
+    if new_name:
+        edit_kwargs["name"] = new_name.strip()[:100]
+    if color:
+        edit_kwargs["colour"] = parse_color(color)
+
+    try:
+        await role.edit(**edit_kwargs)
+    except discord.Forbidden:
+        return "تعذر تعديل الرتبة بسبب نقص الصلاحيات أو ترتيب الرتب."
+    except Exception as e:
+        return f"حدث خطأ أثناء تعديل الرتبة: {e}"
+
+    added, removed = [], []
+    for member in resolve_members(guild, add_members):
+        try:
+            await member.add_roles(role, reason=f"Admin {message.author}")
+            added.append(member.display_name)
+        except Exception:
+            pass
+
+    for member in resolve_members(guild, remove_members):
+        try:
+            await member.remove_roles(role, reason=f"Admin {message.author}")
+            removed.append(member.display_name)
+        except Exception:
+            pass
+
+    msg = f"تم تعديل الرتبة {role.name} بنجاح."
+    if added:
+        msg += f" أُضيفت لـ: {', '.join(added)}."
+    if removed:
+        msg += f" أُزيلت من: {', '.join(removed)}."
     return msg
 
 
@@ -228,14 +299,15 @@ async def execute_create_channel(
     message: discord.Message,
     name: str,
     category: str | None = None,
-    permissions: list[str] | None = None,
     channel_type: str | None = "text",
+    target: str | None = None,
+    allow_permissions: list[str] | None = None,
+    deny_permissions: list[str] | None = None,
+    private_to_target: bool = False,
 ) -> str:
-    if not message.guild or not isinstance(message.author, discord.Member):
-        return "لا يمكن تنفيذ هذا الأمر خارج السيرفر."
-
-    if not message.author.guild_permissions.administrator:
-        return "مرفوض: يجب أن تملك صلاحية Administrator لتنفيذ هذا الطلب."
+    err = check_admin(message)
+    if err:
+        return err
 
     guild = message.guild
     bot_member = guild.me or guild.get_member(client.user.id)
@@ -247,31 +319,46 @@ async def execute_create_channel(
         return f"لم يتم العثور على كاتقوري باسم ({category})."
 
     overwrites: dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {}
-    if permissions:
-        parsed = parse_permissions(permissions)
-        ow = discord.PermissionOverwrite()
-        for flag, val in parsed:
+
+    perm_target: discord.Role | discord.Member = guild.default_role
+    if target:
+        resolved_role = resolve_role(guild, target)
+        if resolved_role:
+            perm_target = resolved_role
+        else:
+            resolved_members = resolve_members(guild, [target])
+            if resolved_members:
+                perm_target = resolved_members[0]
+
+    if private_to_target and perm_target != guild.default_role:
+        overwrites[guild.default_role] = discord.PermissionOverwrite(view_channel=False)
+        overwrites[perm_target] = discord.PermissionOverwrite(view_channel=True, send_messages=True, connect=True)
+
+    if allow_permissions or deny_permissions:
+        ow = overwrites.get(perm_target, discord.PermissionOverwrite())
+        for flag, val in parse_permissions(allow_permissions):
             if val and hasattr(ow, flag):
                 setattr(ow, flag, True)
-        overwrites[guild.default_role] = ow
+        for flag, val in parse_permissions(deny_permissions):
+            if val and hasattr(ow, flag):
+                setattr(ow, flag, False)
+        overwrites[perm_target] = ow
 
     ctype = (channel_type or "text").strip().lower()
-    clean_channel_name = name.strip().replace(" ", "-")[:100]
-
     try:
         if ctype in ("voice", "صوتي", "فويس"):
             ch = await guild.create_voice_channel(
                 name=name.strip()[:100],
                 category=target_category,
                 overwrites=overwrites or None,
-                reason=f"Requested by admin {message.author} ({message.author.id})",
+                reason=f"Admin {message.author} ({message.author.id})",
             )
         else:
             ch = await guild.create_text_channel(
-                name=clean_channel_name,
+                name=name.strip().replace(" ", "-")[:100],
                 category=target_category,
                 overwrites=overwrites or None,
-                reason=f"Requested by admin {message.author} ({message.author.id})",
+                reason=f"Admin {message.author} ({message.author.id})",
             )
     except discord.Forbidden:
         return "تعذر إنشاء الروم بسبب نقص الصلاحيات."
@@ -279,61 +366,197 @@ async def execute_create_channel(
         return f"حدث خطأ أثناء إنشاء الروم: {e}"
 
     cat_text = f" داخل كاتقوري {target_category.name}" if target_category else ""
-    return f"تم إنشاء الروم {ch.name}{cat_text} بنجاح."
+    return f"تم إنشاء الروم {ch.mention}{cat_text} بنجاح."
+
+
+async def execute_edit_channel(
+    message: discord.Message,
+    channel_ref: str,
+    new_name: str | None = None,
+    category: str | None = None,
+    target: str | None = None,
+    allow_permissions: list[str] | None = None,
+    deny_permissions: list[str] | None = None,
+    private_to_target: bool | None = None,
+) -> str:
+    err = check_admin(message)
+    if err:
+        return err
+
+    guild = message.guild
+    bot_member = guild.me or guild.get_member(client.user.id)
+    if not bot_member or not bot_member.guild_permissions.manage_channels:
+        return "تعذر التنفيذ: يفتقر البوت إلى صلاحية Manage Channels."
+
+    ch = resolve_channel(guild, channel_ref)
+    if not ch or not isinstance(ch, (discord.TextChannel, discord.VoiceChannel, discord.ForumChannel, discord.StageChannel)):
+        return f"لم يتم العثور على الروم ({channel_ref})."
+
+    edit_kwargs: dict = {"reason": f"Admin {message.author} ({message.author.id})"}
+    if new_name:
+        edit_kwargs["name"] = new_name.strip().replace(" ", "-")[:100] if isinstance(ch, discord.TextChannel) else new_name.strip()[:100]
+
+    if category:
+        target_cat = resolve_category(guild, category)
+        if target_cat is None:
+            return f"لم يتم العثور على كاتقوري باسم ({category})."
+        edit_kwargs["category"] = target_cat
+
+    try:
+        if len(edit_kwargs) > 1:
+            await ch.edit(**edit_kwargs)
+
+        if target is not None or allow_permissions or deny_permissions or private_to_target is not None:
+            perm_target: discord.Role | discord.Member = guild.default_role
+            if target:
+                resolved_role = resolve_role(guild, target)
+                if resolved_role:
+                    perm_target = resolved_role
+                else:
+                    resolved_members = resolve_members(guild, [target])
+                    if resolved_members:
+                        perm_target = resolved_members[0]
+
+            if private_to_target is True and perm_target != guild.default_role:
+                await ch.set_permissions(guild.default_role, view_channel=False, reason=f"Admin {message.author}")
+                await ch.set_permissions(perm_target, view_channel=True, send_messages=True, connect=True, reason=f"Admin {message.author}")
+            elif private_to_target is False:
+                await ch.set_permissions(guild.default_role, view_channel=None, reason=f"Admin {message.author}")
+
+            if allow_permissions or deny_permissions:
+                ow = ch.overwrites_for(perm_target)
+                for flag, val in parse_permissions(allow_permissions):
+                    if val and hasattr(ow, flag):
+                        setattr(ow, flag, True)
+                for flag, val in parse_permissions(deny_permissions):
+                    if val and hasattr(ow, flag):
+                        setattr(ow, flag, False)
+                await ch.set_permissions(perm_target, overwrite=ow, reason=f"Admin {message.author}")
+    except discord.Forbidden:
+        return "تعذر تعديل الروم بسبب نقص الصلاحيات."
+    except Exception as e:
+        return f"حدث خطأ أثناء تعديل الروم: {e}"
+
+    return f"تم تعديل الروم {ch.mention} بنجاح."
+
+
+async def execute_delete_channel(message: discord.Message, channel: str) -> str:
+    err = check_admin(message)
+    if err:
+        return err
+
+    guild = message.guild
+    bot_member = guild.me or guild.get_member(client.user.id)
+    if not bot_member or not bot_member.guild_permissions.manage_channels:
+        return "تعذر التنفيذ: يفتقر البوت إلى صلاحية Manage Channels."
+
+    target_ch = resolve_channel(guild, channel)
+    if not target_ch:
+        return f"لم يتم العثور على الروم ({channel})."
+
+    ch_name = target_ch.name
+    try:
+        await target_ch.delete(reason=f"Deleted by admin {message.author} ({message.author.id})")
+    except discord.Forbidden:
+        return "تعذر حذف الروم بسبب نقص الصلاحيات."
+    except Exception as e:
+        return f"حدث خطأ أثناء حذف الروم: {e}"
+
+    return f"تم حذف الروم ({ch_name}) بنجاح."
 
 
 create_role_declaration = types.FunctionDeclaration(
     name="create_role",
-    description="Creates a new Discord role with optional color, permissions, and assigns it to specified members.",
+    description="Creates a Discord role with optional color, permissions, and assigns it to members.",
     parameters=types.Schema(
         type=types.Type.OBJECT,
         properties={
             "name": types.Schema(type=types.Type.STRING, description="Role name"),
-            "color": types.Schema(
-                type=types.Type.STRING,
-                description="Hex color like #ff0000 or color name",
-            ),
-            "permissions": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-                description="List of permission names such as send_messages, manage_messages, view_channel, administrator",
-            ),
-            "members": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-                description="List of member IDs, mentions, or usernames to assign the role to",
-            ),
+            "color": types.Schema(type=types.Type.STRING, description="Hex color or color name"),
+            "permissions": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "members": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
         },
         required=["name"],
+    ),
+)
+
+edit_role_declaration = types.FunctionDeclaration(
+    name="edit_role",
+    description="Edits an existing Discord role's name, color, permissions, or assigned members.",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "role_ref": types.Schema(type=types.Type.STRING, description="Existing role mention, ID, or name"),
+            "new_name": types.Schema(type=types.Type.STRING, description="New role name"),
+            "color": types.Schema(type=types.Type.STRING, description="New hex color or color name"),
+            "allow_permissions": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "deny_permissions": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "add_members": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "remove_members": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+        },
+        required=["role_ref"],
     ),
 )
 
 create_channel_declaration = types.FunctionDeclaration(
     name="create_channel",
-    description="Creates a new Discord channel inside an optional category with optional permissions.",
+    description="Creates a Discord channel in an optional category with custom permissions for a role, member, or @everyone.",
     parameters=types.Schema(
         type=types.Type.OBJECT,
         properties={
             "name": types.Schema(type=types.Type.STRING, description="Channel name"),
-            "category": types.Schema(
-                type=types.Type.STRING,
-                description="Target category name or ID",
-            ),
-            "permissions": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-                description="List of permission names for @everyone overwrite on the channel",
-            ),
-            "channel_type": types.Schema(
-                type=types.Type.STRING,
-                description="Channel type: text or voice",
-            ),
+            "category": types.Schema(type=types.Type.STRING, description="Category name or ID"),
+            "channel_type": types.Schema(type=types.Type.STRING, description="text or voice"),
+            "target": types.Schema(type=types.Type.STRING, description="Role mention/name, member mention/name, or @everyone"),
+            "allow_permissions": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "deny_permissions": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "private_to_target": types.Schema(type=types.Type.BOOLEAN, description="True if only the target role/member can see the channel"),
         },
         required=["name"],
     ),
 )
 
-SERVER_TOOLS = [types.Tool(function_declarations=[create_role_declaration, create_channel_declaration])]
+edit_channel_declaration = types.FunctionDeclaration(
+    name="edit_channel",
+    description="Edits an existing Discord channel's name, category, or permissions for a role, member, or @everyone.",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "channel_ref": types.Schema(type=types.Type.STRING, description="Channel mention (#channel), ID, or name"),
+            "new_name": types.Schema(type=types.Type.STRING, description="New channel name"),
+            "category": types.Schema(type=types.Type.STRING, description="Target category name or ID"),
+            "target": types.Schema(type=types.Type.STRING, description="Role mention/name, member mention/name, or @everyone"),
+            "allow_permissions": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "deny_permissions": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+            "private_to_target": types.Schema(type=types.Type.BOOLEAN),
+        },
+        required=["channel_ref"],
+    ),
+)
+
+delete_channel_declaration = types.FunctionDeclaration(
+    name="delete_channel",
+    description="Deletes an existing Discord channel by mention (#channel), ID, or name.",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "channel": types.Schema(type=types.Type.STRING, description="Channel mention like <#123>, ID, or name"),
+        },
+        required=["channel"],
+    ),
+)
+
+SERVER_TOOLS = [
+    types.Tool(
+        function_declarations=[
+            create_role_declaration,
+            edit_role_declaration,
+            create_channel_declaration,
+            edit_channel_declaration,
+            delete_channel_declaration,
+        ]
+    )
+]
 
 
 async def generate_reply(message: discord.Message, prompt: str) -> str:
@@ -346,16 +569,14 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
 
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
 
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_INSTRUCTION,
-        temperature=0.85,
-        tools=SERVER_TOOLS,
-    )
-
     response = ai_client.models.generate_content(
         model=MODEL_NAME,
         contents=contents,
-        config=config,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            temperature=0.85,
+            tools=SERVER_TOOLS,
+        ),
     )
 
     if response.function_calls:
@@ -370,13 +591,43 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
                 permissions=args.get("permissions"),
                 members=args.get("members"),
             )
+        elif fc.name == "edit_role":
+            tool_result = await execute_edit_role(
+                message=message,
+                role_ref=str(args.get("role_ref", "")),
+                new_name=args.get("new_name"),
+                color=args.get("color"),
+                allow_permissions=args.get("allow_permissions"),
+                deny_permissions=args.get("deny_permissions"),
+                add_members=args.get("add_members"),
+                remove_members=args.get("remove_members"),
+            )
         elif fc.name == "create_channel":
             tool_result = await execute_create_channel(
                 message=message,
                 name=str(args.get("name", "")),
                 category=args.get("category"),
-                permissions=args.get("permissions"),
                 channel_type=args.get("channel_type"),
+                target=args.get("target"),
+                allow_permissions=args.get("allow_permissions"),
+                deny_permissions=args.get("deny_permissions"),
+                private_to_target=bool(args.get("private_to_target", False)),
+            )
+        elif fc.name == "edit_channel":
+            tool_result = await execute_edit_channel(
+                message=message,
+                channel_ref=str(args.get("channel_ref", "")),
+                new_name=args.get("new_name"),
+                category=args.get("category"),
+                target=args.get("target"),
+                allow_permissions=args.get("allow_permissions"),
+                deny_permissions=args.get("deny_permissions"),
+                private_to_target=args.get("private_to_target"),
+            )
+        elif fc.name == "delete_channel":
+            tool_result = await execute_delete_channel(
+                message=message,
+                channel=str(args.get("channel", "")),
             )
         else:
             tool_result = "أداة غير معروفة."
