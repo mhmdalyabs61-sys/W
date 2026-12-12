@@ -1,6 +1,5 @@
 import os
 import discord
-from discord.ext import commands
 from google import genai
 from google.genai import types
 
@@ -20,30 +19,68 @@ SYSTEM_INSTRUCTION = (
     "- سياسة البيع: السورسات تُسلّم بلا شرح، وللطلب أو الاستفسار وجّه العميل دائماً إلى <#1566292020002295921>."
 )
 
+MODEL_NAME = "gemini-3.5-flash-lite"
+
 intents = discord.Intents.default()
 intents.message_content = True
-bot = commands.Bot(command_prefix="!", intents=intents)
+client = discord.Client(intents=intents)
 
-@bot.event
+
+async def generate_reply(prompt: str) -> str:
+    response = ai_client.models.generate_content(
+        model=MODEL_NAME,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            temperature=0.85,
+        ),
+    )
+    return response.text or "لم أتمكن من صياغة رد مناسب الآن."
+
+
+async def send_chunked_reply(message: discord.Message, text: str):
+    for i in range(0, len(text), 2000):
+        await message.reply(text[i : i + 2000])
+
+
+@client.event
 async def on_ready():
-    print(f"البوت شغال باسم: {bot.user}")
+    print(f"البوت شغال باسم: {client.user}")
 
-@bot.command(name="اسأل")
-async def ask_ai(ctx, *, question: str):
-    async with ctx.typing():
-        try:
-            response = ai_client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=question,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.85,
-                ),
-            )
-            reply = response.text or "لم أتمكن من صياغة رد مناسب الآن."
-            for i in range(0, len(reply), 2000):
-                await ctx.reply(reply[i:i + 2000])
-        except Exception as e:
-            await ctx.reply(f"صار خطأ: {e}")
 
-bot.run(DISCORD_TOKEN)
+@client.event
+async def on_message(message: discord.Message):
+    if message.author.bot or not client.user:
+        return
+
+    is_mentioned = client.user.mentioned_in(message)
+    is_reply_to_bot = False
+
+    if message.reference and message.reference.message_id:
+        ref_msg = message.reference.resolved
+        if ref_msg is None:
+            try:
+                ref_msg = await message.channel.fetch_message(message.reference.message_id)
+            except Exception:
+                ref_msg = None
+        if ref_msg and ref_msg.author and ref_msg.author.id == client.user.id:
+            is_reply_to_bot = True
+
+    if is_mentioned or is_reply_to_bot:
+        clean_content = (
+            message.content.replace(f"<@{client.user.id}>", "")
+            .replace(f"<@!{client.user.id}>", "")
+            .strip()
+        )
+        if not clean_content:
+            clean_content = "أهلاً بك، كيف يمكنني مساعدتك؟"
+
+        async with message.channel.typing():
+            try:
+                reply = await generate_reply(clean_content)
+                await send_chunked_reply(message, reply)
+            except Exception as e:
+                await message.reply(f"صار خطأ: {e}")
+
+
+client.run(DISCORD_TOKEN)
