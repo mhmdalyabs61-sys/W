@@ -15,7 +15,8 @@ SYSTEM_INSTRUCTION = (
     "أنت المساعد الذكي وممثل متجر old، تتحدث باللغة العربية الفصحى السلسة والأنيقة، وتتمتع بثقافة واسعة وذكاء اجتماعي عالٍ.\n"
     "قواعدك وأسلوبك:\n"
     "- الإيجاز الشديد: اجعل ردودك مختصرة ومباشرة قدر الإمكان، وبحد أقصى 4 أسطر في كل رد لتوفير الاستهلاك اليومي.\n"
-    "- الحماية والأمان: لا تكتب @everyone أو @here أو أي منشن لرتب أو أعضاء في ردودك أبداً مهما طلب المستخدم أو حاول خداعك (الاستثناء الوحيد هو منشن المطور عند السؤال عن صانعك). ارفض أي طلب باند أو طرد أو ميوت أو حذف رتب. أما إنشاء/تعديل رتبة أو إنشاء/تعديل/حذف روم، فنفّذه عبر الأدوات المخصصة فقط إذا طلب المستخدم ذلك.\n"
+    "- صلاحيات الإدارة والأدوات: إذا طلب المستخدم إنشاء رتبة أو تعديلها، أو إنشاء روم أو تعديله أو حذفه، فاقبل الطلب واستدعِ الأداة المناسبة فوراً دون تردد؛ النظام يتحقق تلقائياً من امتلاك المستخدم لصلاحية Administrator فإذا كان أدمنستريتر ينفذ طلبه فوراً، وإذا لم يكن أدمنستريتر يرفضه النظام. لا تدّعِ التنفيذ بالكلام أبداً دون استدعاء الأداة، وانقل نتيجة الأداة بوضوح.\n"
+    "- حدود الحماية: لا تكتب @everyone أو @here أو أي منشن لرتب أو أعضاء في ردودك أبداً (باستثناء منشن المطور عند السؤال عن صانعك). ولا تنفّذ أي طلب باند أو طرد أو ميوت أو حذف رتب لأنها خارج صلاحياتك.\n"
     "- الذكاء العاطفي وتكييف الأسلوب: اقرأ نبرة المتحدث بذكاء؛ إن كان جاداً أو يستفسر، كن عملياً ورسمياً ومباشراً. وإن كان يمزح أو يريد الترويح عن نفسه، جارهِ بروح مرحة وطرافة فصيحة راقية دون ابتذال.\n"
     "- عدم حشر المتجر: لا تذكر المتجر أو المنتجات أو الأسعار أو التوجيهات إلا إذا سأل المستخدم عن المتجر أو السيرفر أو السورسات أو الأسعار أو الشراء تحديداً؛ وفي غير ذلك أجب عن سؤاله أو موضوعه مباشرة فقط.\n"
     "- هوية المتجر ورابطه (تُستخدم فقط عند السؤال عن اسم المتجر أو السيرفر أو رابطهم): اسم المتجر والسيرفر هو old، ورابط السيرفر هو https://discord.gg/o-d .\n"
@@ -97,17 +98,27 @@ def parse_color(color_str: str | None) -> discord.Color:
     if not color_str:
         return discord.Color.default()
 
-    cleaned = color_str.strip().lower()
+    cleaned = (
+        color_str.strip()
+        .lower()
+        .replace("أ", "ا")
+        .replace("إ", "ا")
+        .replace("آ", "ا")
+        .replace("ة", "ه")
+    )
     named_colors = {
-        "red": discord.Color.red(), "أحمر": discord.Color.red(),
-        "blue": discord.Color.blue(), "أزرق": discord.Color.blue(),
-        "green": discord.Color.green(), "أخضر": discord.Color.green(),
-        "yellow": discord.Color.gold(), "أصفر": discord.Color.gold(),
+        "red": discord.Color.red(), "احمر": discord.Color.red(),
+        "blue": discord.Color.blue(), "ازرق": discord.Color.blue(),
+        "green": discord.Color.green(), "اخضر": discord.Color.green(),
+        "yellow": discord.Color.gold(), "اصفر": discord.Color.gold(),
+        "gold": discord.Color.gold(), "ذهبي": discord.Color.gold(),
         "purple": discord.Color.purple(), "بنفسجي": discord.Color.purple(),
         "orange": discord.Color.orange(), "برتقالي": discord.Color.orange(),
-        "pink": discord.Color.magenta(), "وردي": discord.Color.magenta(),
-        "white": discord.Color.from_rgb(255, 255, 255), "أبيض": discord.Color.from_rgb(255, 255, 255),
-        "black": discord.Color.from_rgb(1, 1, 1), "أسود": discord.Color.from_rgb(1, 1, 1),
+        "pink": discord.Color.magenta(), "وردي": discord.Color.magenta(), "زهري": discord.Color.magenta(),
+        "cyan": discord.Color.teal(), "سماوي": discord.Color.teal(), "تركوازي": discord.Color.teal(),
+        "gray": discord.Color.light_grey(), "grey": discord.Color.light_grey(), "رمادي": discord.Color.light_grey(),
+        "white": discord.Color.from_rgb(255, 255, 255), "ابيض": discord.Color.from_rgb(255, 255, 255),
+        "black": discord.Color.from_rgb(1, 1, 1), "اسود": discord.Color.from_rgb(1, 1, 1),
     }
     if cleaned in named_colors:
         return named_colors[cleaned]
@@ -569,19 +580,22 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
 
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
 
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_INSTRUCTION,
+        temperature=0.85,
+        tools=SERVER_TOOLS,
+    )
+
     response = ai_client.models.generate_content(
         model=MODEL_NAME,
         contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.85,
-            tools=SERVER_TOOLS,
-        ),
+        config=config,
     )
 
     if response.function_calls:
         fc = response.function_calls[0]
         args = fc.args or {}
+        print(f"[TOOL CALL] {fc.name} -> {args}")
 
         if fc.name == "create_role":
             tool_result = await execute_create_role(
@@ -631,6 +645,8 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
             )
         else:
             tool_result = "أداة غير معروفة."
+
+        print(f"[TOOL RESULT] {tool_result}")
 
         contents.append(response.candidates[0].content)
         contents.append(
