@@ -1,4 +1,5 @@
 import os
+from collections import defaultdict, deque
 import discord
 from google import genai
 from google.genai import types
@@ -24,21 +25,35 @@ SYSTEM_INSTRUCTION = (
 
 MODEL_NAME = "gemini-3.5-flash-lite"
 
+# تخزين آخر رسالتين لكل عضو (مع ردود البوت عليهما) للحفاظ على السياق دون استهلاك توكنز عالٍ
+user_history: dict[int, deque[tuple[str, str]]] = defaultdict(lambda: deque(maxlen=2))
+
 intents = discord.Intents.default()
 intents.message_content = True
 client = discord.Client(intents=intents)
 
 
-async def generate_reply(prompt: str) -> str:
+async def generate_reply(user_id: int, prompt: str) -> str:
+    contents = []
+
+    for past_user_msg, past_bot_reply in user_history[user_id]:
+        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=past_user_msg)]))
+        contents.append(types.Content(role="model", parts=[types.Part.from_text(text=past_bot_reply)]))
+
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
+
     response = ai_client.models.generate_content(
         model=MODEL_NAME,
-        contents=prompt,
+        contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
             temperature=0.85,
         ),
     )
-    return response.text or "لم أتمكن من صياغة رد مناسب الآن."
+
+    reply_text = response.text or "لم أتمكن من صياغة رد مناسب الآن."
+    user_history[user_id].append((prompt, reply_text))
+    return reply_text
 
 
 async def send_chunked_reply(message: discord.Message, text: str):
@@ -80,7 +95,7 @@ async def on_message(message: discord.Message):
 
         async with message.channel.typing():
             try:
-                reply = await generate_reply(clean_content)
+                reply = await generate_reply(message.author.id, clean_content)
                 await send_chunked_reply(message, reply)
             except Exception as e:
                 await message.reply(f"صار خطأ: {e}")
