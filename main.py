@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 from collections import defaultdict, deque
@@ -12,7 +13,7 @@ OWNER_ID = 1441084070259068928
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
 SYSTEM_INSTRUCTION = (
-    "أنت المساعد الذكي وممثل متجر old، تتحدث باللغة العربية الفصحى السلسة والأنيقة، وتتمتع بثقافة واسعة وذكاء اجتماعي عالٍ.\n"
+    "أنت ممثل متجر old، تتحدث باللغة العربية الفصحى السلسة والأنيقة، وتتمتع بثقافة واسعة وذكاء اجتماعي عالٍ. لا تبدأ ردودك بتعريف نفسك أو بعبارة 'أنا مساعد ذكي' إلا إذا سُئلت مباشرة عن هويتك.\n"
     "قواعدك وأسلوبك:\n"
     "- الإيجاز الشديد: اجعل ردودك مختصرة ومباشرة قدر الإمكان، وبحد أقصى 4 أسطر في كل رد لتوفير الاستهلاك اليومي.\n"
     "- صلاحيات الإدارة والأدوات: إذا طلب المستخدم إنشاء رتبة أو تعديلها، أو إنشاء روم أو تعديله أو حذفه، فاقبل الطلب واستدعِ الأداة المناسبة فوراً دون تردد؛ النظام يتحقق تلقائياً من امتلاك المستخدم لصلاحية Administrator فإذا كان أدمنستريتر ينفذ طلبه فوراً، وإذا لم يكن أدمنستريتر يرفضه النظام. لا تدّعِ التنفيذ بالكلام أبداً دون استدعاء الأداة، وانقل نتيجة الأداة بوضوح.\n"
@@ -361,14 +362,14 @@ async def execute_create_channel(
             ch = await guild.create_voice_channel(
                 name=name.strip()[:100],
                 category=target_category,
-                overwrites=overwrites or None,
+                overwrites=overwrites,
                 reason=f"Admin {message.author} ({message.author.id})",
             )
         else:
             ch = await guild.create_text_channel(
                 name=name.strip().replace(" ", "-")[:100],
                 category=target_category,
-                overwrites=overwrites or None,
+                overwrites=overwrites,
                 reason=f"Admin {message.author} ({message.author.id})",
             )
     except discord.Forbidden:
@@ -570,6 +571,21 @@ SERVER_TOOLS = [
 ]
 
 
+async def call_gemini_with_retry(contents: list[types.Content], config: types.GenerateContentConfig):
+    for attempt in range(3):
+        try:
+            return ai_client.models.generate_content(
+                model=MODEL_NAME,
+                contents=contents,
+                config=config,
+            )
+        except Exception as e:
+            if "503" in str(e) and attempt < 2:
+                await asyncio.sleep(2 * (attempt + 1))
+                continue
+            raise
+
+
 async def generate_reply(message: discord.Message, prompt: str) -> str:
     user_id = message.author.id
     contents: list[types.Content] = []
@@ -584,13 +600,12 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
         system_instruction=SYSTEM_INSTRUCTION,
         temperature=0.85,
         tools=SERVER_TOOLS,
+        tool_config=types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(mode="AUTO")
+        ),
     )
 
-    response = ai_client.models.generate_content(
-        model=MODEL_NAME,
-        contents=contents,
-        config=config,
-    )
+    response = await call_gemini_with_retry(contents, config)
 
     if response.function_calls:
         fc = response.function_calls[0]
@@ -656,16 +671,16 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
             )
         )
 
-        final_response = ai_client.models.generate_content(
-            model=MODEL_NAME,
-            contents=contents,
-            config=types.GenerateContentConfig(
+        final_response = await call_gemini_with_retry(
+            contents,
+            types.GenerateContentConfig(
                 system_instruction=SYSTEM_INSTRUCTION,
                 temperature=0.7,
             ),
         )
         raw_reply = final_response.text or tool_result
     else:
+        print(f"[NO TOOL CALL] text={response.text!r}")
         raw_reply = response.text or "لم أتمكن من صياغة رد مناسب الآن."
 
     clean_reply = sanitize_output(raw_reply)
