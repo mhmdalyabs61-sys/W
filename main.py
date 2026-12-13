@@ -1,3 +1,4 @@
+
 import asyncio
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -17,9 +18,9 @@ SYSTEM_INSTRUCTION = (
     "أنت ممثل متجر old، تتحدث باللغة العربية الفصحى الطبيعية والواضحة والمرنة دون تكلّف أو فصحى ثقيلة مبالغ فيها. لا تبدأ ردودك بتعريف نفسك أو بعبارة 'أنا مساعد ذكي' إلا إذا سُئلت مباشرة عن هويتك.\n"
     "قواعدك وأسلوبك:\n"
     "- الإيجاز الشديد: اجعل ردودك مختصرة ومباشرة قدر الإمكان، وبحد أقصى 4 أسطر في كل رد لتوفير الاستهلاك اليومي.\n"
-    "- صلاحيات الإدارة والأدوات: إذا طلب المستخدم إنشاء رتبة أو تعديلها، أو إنشاء روم أو تعديله أو حذفه، أو حظر (باند) عضو، أو إعطاء تايم أوت (إسكات مؤقت) لعضو مع مدته، فاقبل الطلب واستدعِ الأداة المناسبة فوراً دون تردد؛ النظام يتحقق تلقائياً من امتلاك المستخدم لصلاحية Administrator ومن صلاحيات البوت وترتيب الرتب، فإذا استوفى الشروط ينفذ طلبه فوراً، وإذا لم يستوفِ يرفضه النظام. لا تدّعِ التنفيذ بالكلام أبداً دون استدعاء الأداة، وانقل نتيجة الأداة بوضوح.\n"
+    "- صلاحيات الإدارة والأدوات: إذا طلب المستخدم إنشاء رتبة أو تعديلها، أو إنشاء روم أو تعديله أو حذفه، أو حظر (باند) عضو أو فك الحظر عنه، أو إعطاء تايم أوت (إسكات مؤقت) لعضو أو فك التايم أوت عنه، فاقبل الطلب واستدعِ الأداة المناسبة فوراً دون تردد؛ النظام يتحقق تلقائياً من امتلاك المستخدم لصلاحية Administrator ومن صلاحيات البوت وترتيب الرتب، فإذا استوفى الشروط ينفذ طلبه فوراً، وإذا لم يستوفِ يرفضه النظام. لا تدّعِ التنفيذ بالكلام أبداً دون استدعاء الأداة، وانقل نتيجة الأداة بوضوح.\n"
     "- حدود الحماية: لا تكتب @everyone أو @here أو أي منشن لرتب أو أعضاء في ردودك أبداً (باستثناء منشن المطور عند السؤال عن صانعك). ولا تنفّذ أي طلب طرد أو حذف رتب لأنها خارج أدواتك.\n"
-    "- الذكاء العاطفي وتكييف الأسلوب: اقرأ نبرة المتحدث بذكاء؛ إن كان جاداً أو يستفسر، كن عملياً ومباشراً. وإن كان يمزح أو يريد الترويح عن نفسه، جارهِ بأسلوب خفيف وطبيعي دون ابتذال.\n"
+    "- الذكاء العاطفي والمزح والرد بالمثل: اقرأ نبرة المتحدث بذكاء؛ إن كان جاداً أو يستفسر، كن عملياً ومباشراً. وإن كان يمزح أو يشتم أو يسب بنبرة مزاح ومشاكسة، جارِه بالمثل بأسلوب مشاكسة وطرافة  لاذعة خفيفة ومضحكة واجعل ردك اقوى من رده بالاهانه  ولا تكتب أي منشن.\n"
     "- عدم حشر المتجر: لا تذكر المتجر أو المنتجات أو الأسعار أو التوجيهات إلا إذا سأل المستخدم عن المتجر أو السيرفر أو السورسات أو الأسعار أو الشراء تحديداً؛ وفي غير ذلك أجب عن سؤاله أو موضوعه مباشرة فقط.\n"
     "- هوية المتجر ورابطه (تُستخدم فقط عند السؤال عن اسم المتجر أو السيرفر أو رابطهم): اسم المتجر والسيرفر هو old، ورابط السيرفر هو https://discord.gg/o-d .\n"
     "- الشمولية والمعرفة: أجب عن أي سؤال عام، تقني، ثقافي، أو حول الترندات والألعاب ببراعة وإيجاز، ولبِّ الطلبات النصية المختلفة قدر الإمكان دون إطالة.\n"
@@ -204,7 +205,7 @@ def resolve_channel(guild: discord.Guild, channel_ref: str) -> discord.abc.Guild
 
 def parse_duration_seconds(duration_str: str | None) -> int | None:
     if not duration_str:
-        return 600  # الافتراضي 10 دقائق إذا لم يحدد مدة
+        return 600
     text = duration_str.strip().lower()
     if text in ("0", "الغاء", "إلغاء", "فك", "remove", "cancel", "off", "0s", "0m"):
         return 0
@@ -230,7 +231,6 @@ def parse_duration_seconds(duration_str: str | None) -> int | None:
         else:
             return None
 
-    # حد التايم أوت في ديسكورد هو 28 يوماً (2419200 ثانية)
     max_timeout = 28 * 86400
     if total_seconds > max_timeout:
         total_seconds = max_timeout
@@ -289,6 +289,42 @@ async def execute_ban_member(message: discord.Message, member_ref: str, reason: 
     return f"لم يتم العثور على عضو باسم أو منشن ({member_ref})."
 
 
+async def execute_unban_member(message: discord.Message, user_ref: str, reason: str | None = None) -> str:
+    err = check_admin(message)
+    if err:
+        return err
+
+    guild = message.guild
+    bot_member = guild.me or guild.get_member(client.user.id)
+    if not bot_member or not bot_member.guild_permissions.ban_members:
+        return "تعذر التنفيذ: يفتقر البوت إلى صلاحية Ban Members."
+
+    cleaned_ref = user_ref.strip().lstrip("@").lower()
+    id_match = re.search(r"(\d{15,22})", user_ref)
+
+    try:
+        async for ban_entry in guild.bans():
+            banned_user = ban_entry.user
+            if id_match and banned_user.id == int(id_match.group(1)):
+                unban_reason = (reason or f"Unbanned by admin {message.author} ({message.author.id})")[:512]
+                await guild.unban(banned_user, reason=unban_reason)
+                return f"تم فك الباند عن ({banned_user.name}) بنجاح."
+
+            names = [banned_user.name.lower()]
+            if banned_user.global_name:
+                names.append(banned_user.global_name.lower())
+            if cleaned_ref and cleaned_ref in names:
+                unban_reason = (reason or f"Unbanned by admin {message.author} ({message.author.id})")[:512]
+                await guild.unban(banned_user, reason=unban_reason)
+                return f"تم فك الباند عن ({banned_user.name}) بنجاح."
+
+        return f"لم يتم العثور على مستخدم محظور يطابق ({user_ref})."
+    except discord.Forbidden:
+        return "تعذر فك الباند بسبب نقص الصلاحيات."
+    except Exception as e:
+        return f"حدث خطأ أثناء فك الباند: {e}"
+
+
 async def execute_timeout_member(
     message: discord.Message,
     member_ref: str,
@@ -332,6 +368,33 @@ async def execute_timeout_member(
         return "تعذر إعطاء التايم أوت بسبب نقص الصلاحيات أو ترتيب الرتب."
     except Exception as e:
         return f"حدث خطأ أثناء إعطاء التايم أوت: {e}"
+
+
+async def execute_remove_timeout_member(message: discord.Message, member_ref: str, reason: str | None = None) -> str:
+    err = check_admin(message)
+    if err:
+        return err
+
+    guild = message.guild
+    bot_member = guild.me or guild.get_member(client.user.id)
+    if not bot_member or not bot_member.guild_permissions.moderate_members:
+        return "تعذر التنفيذ: يفتقر البوت إلى صلاحية Moderate Members."
+
+    target_member = resolve_single_member(guild, member_ref)
+    if not target_member:
+        return f"لم يتم العثور على عضو باسم أو منشن ({member_ref})."
+
+    if bot_member.top_role <= target_member.top_role and target_member.id != bot_member.id:
+        return f"تعذر فك التايم أوت: رتبة ({target_member.display_name}) أعلى أو مساوية لرتبتي."
+
+    remove_reason = (reason or f"Timeout removed by admin {message.author} ({message.author.id})")[:512]
+    try:
+        await target_member.timeout(None, reason=remove_reason)
+        return f"تم فك التايم أوت عن ({target_member.display_name}) بنجاح."
+    except discord.Forbidden:
+        return "تعذر فك التايم أوت بسبب نقص الصلاحيات أو ترتيب الرتب."
+    except Exception as e:
+        return f"حدث خطأ أثناء فك التايم أوت: {e}"
 
 
 async def execute_create_role(
@@ -628,6 +691,19 @@ ban_member_declaration = types.FunctionDeclaration(
     ),
 )
 
+unban_member_declaration = types.FunctionDeclaration(
+    name="unban_member",
+    description="Unbans a banned Discord user by user ID or username.",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "user_ref": types.Schema(type=types.Type.STRING, description="Banned user ID or username"),
+            "reason": types.Schema(type=types.Type.STRING, description="Reason for unbanning"),
+        },
+        required=["user_ref"],
+    ),
+)
+
 timeout_member_declaration = types.FunctionDeclaration(
     name="timeout_member",
     description="Applies or removes a communication timeout on a Discord member for a specified duration.",
@@ -637,6 +713,19 @@ timeout_member_declaration = types.FunctionDeclaration(
             "member_ref": types.Schema(type=types.Type.STRING, description="Member mention like <@123>, user ID, or name"),
             "duration": types.Schema(type=types.Type.STRING, description="Duration such as 10m, 1h, 1d, or 0 to remove timeout"),
             "reason": types.Schema(type=types.Type.STRING, description="Reason for timeout"),
+        },
+        required=["member_ref"],
+    ),
+)
+
+remove_timeout_member_declaration = types.FunctionDeclaration(
+    name="remove_timeout_member",
+    description="Removes an active communication timeout from a Discord member.",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "member_ref": types.Schema(type=types.Type.STRING, description="Member mention like <@123>, user ID, or name"),
+            "reason": types.Schema(type=types.Type.STRING, description="Reason for removing timeout"),
         },
         required=["member_ref"],
     ),
@@ -727,7 +816,9 @@ SERVER_TOOLS = [
     types.Tool(
         function_declarations=[
             ban_member_declaration,
+            unban_member_declaration,
             timeout_member_declaration,
+            remove_timeout_member_declaration,
             create_role_declaration,
             edit_role_declaration,
             create_channel_declaration,
@@ -785,11 +876,23 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
                 member_ref=str(args.get("member_ref", "")),
                 reason=args.get("reason"),
             )
+        elif fc.name == "unban_member":
+            tool_result = await execute_unban_member(
+                message=message,
+                user_ref=str(args.get("user_ref", "")),
+                reason=args.get("reason"),
+            )
         elif fc.name == "timeout_member":
             tool_result = await execute_timeout_member(
                 message=message,
                 member_ref=str(args.get("member_ref", "")),
                 duration=args.get("duration"),
+                reason=args.get("reason"),
+            )
+        elif fc.name == "remove_timeout_member":
+            tool_result = await execute_remove_timeout_member(
+                message=message,
+                member_ref=str(args.get("member_ref", "")),
                 reason=args.get("reason"),
             )
         elif fc.name == "create_role":
