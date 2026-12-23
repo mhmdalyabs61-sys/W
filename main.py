@@ -1,9 +1,12 @@
 import asyncio
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+import io
 import os
 import re
+import aiohttp
 import discord
+from discord import app_commands
 from google import genai
 from google.genai import types
 
@@ -36,6 +39,7 @@ intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
 client = discord.Client(intents=intents)
+tree = app_commands.CommandTree(client)
 
 SAFE_ALLOWED_MENTIONS = discord.AllowedMentions(
     everyone=False,
@@ -975,8 +979,81 @@ async def send_chunked_reply(message: discord.Message, text: str):
         await message.reply(text[i : i + 2000], allowed_mentions=SAFE_ALLOWED_MENTIONS)
 
 
+async def fetch_tiktok_video(url: str) -> tuple[bytes | None, str | None, str]:
+    api_url = "https://www.tikwm.com/api/"
+    timeout = aiohttp.ClientTimeout(total=30)
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    try:
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            async with session.post(api_url, data={"url": url, "hd": "1"}) as resp:
+                if resp.status != 200:
+                    return None, None, f"تعذر الوصول لخدمة التحميل (كود {resp.status})."
+                data = await resp.json(content_type=None)
+
+            if data.get("code") != 0 or not isinstance(data.get("data"), dict):
+                msg = data.get("msg") or "تأكد من صحة الرابط أو إن المقطع عام."
+                return None, None, f"ما قدرت أجيب المقطع: {msg}"
+
+            info = data["data"]
+            video_url = info.get("play") or info.get("hdplay")
+            if not video_url:
+                return None, None, "الخدمة ما رجّعت رابط فيديو مباشر لهذا المقطع."
+
+            title = (info.get("title") or "tiktok").strip()
+            title = re.sub(r"[\\/:*?\"<>|]+", "", title)[:60] or "tiktok"
+
+            async with session.get(video_url) as vid_resp:
+                if vid_resp.status != 200:
+                    return None, None, f"فشل تحميل ملف الفيديو (كود {vid_resp.status})."
+                video_bytes = await vid_resp.read()
+
+            if not video_bytes:
+                return None, None, "ملف الفيديو طلع فاضي."
+
+            return video_bytes, f"{title}.mp4", "ok"
+    except asyncio.TimeoutError:
+        return None, None, "انتهى وقت الانتظار، جرّب مرة ثانية."
+    except Exception as e:
+        return None, None, f"صار خطأ أثناء التحميل: {e}"
+
+
+@tree.command(name="tiktok", description="تحميل مقطع تيك توك بدون علامة مائية (لك فقط)")
+@app_commands.describe(url="رابط مقطع التيك توك")
+async def tiktok_slash(interaction: discord.Interaction, url: str):
+    cleaned_url = url.strip()
+    if "tiktok.com" not in cleaned_url:
+        await interaction.response.send_message("أرسل رابط تيك توك صحيح.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+
+    video_bytes, filename, status = await fetch_tiktok_video(cleaned_url)
+    if not video_bytes or not filename:
+        await interaction.followup.send(status, ephemeral=True)
+        return
+
+    upload_limit = interaction.guild.filesize_limit if interaction.guild else 10 * 1024 * 1024
+    if len(video_bytes) > upload_limit:
+        size_mb = len(video_bytes) / (1024 * 1024)
+        limit_mb = upload_limit / (1024 * 1024)
+        await interaction.followup.send(
+            f"حجم المقطع ({size_mb:.1f} MB) أكبر من حد الرفع في السيرفر ({limit_mb:.0f} MB).",
+            ephemeral=True,
+        )
+        return
+
+    file = discord.File(io.BytesIO(video_bytes), filename=filename)
+    await interaction.followup.send(content="تم التحميل بدون علامة مائية 😎", file=file, ephemeral=True)
+
+
 @client.event
 async def on_ready():
+    try:
+        await tree.sync()
+        print("تمت مزامنة أوامر السلاش.")
+    except Exception as e:
+        print(f"تعذر مزامنة أوامر السلاش: {e}")
     print(f"البوت شغال باسم: {client.user}")
 
 
