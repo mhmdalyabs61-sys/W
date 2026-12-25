@@ -14,13 +14,18 @@ DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 OWNER_ID = 1441084070259068928
 
+MIN_IMAGE_BYTES = 0  # أصغر حد للميجا (0 MB)
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # أقصى حد للميجا (5 MB)
+ALLOWED_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
 SYSTEM_INSTRUCTION = (
     "تكلم كأنك واحد من العيال في شات ديسكورد — خفيف، سريع، ذكي، وواثق، بعربية طبيعية جداً بدون رسمية أو جفاف أو برود. لا تبدأ ردك بتعريف نفسك أو بعبارة 'أنا مساعد ذكي' إلا إذا سألوك مباشرة مين أنت.\n"
     "قواعدك وأسلوبك:\n"
-    "- خفة وترتيب: خل ردك مرتب وسهل القراءة (سطر أو سطرين في السوالف، ونقاط أو فقرات قصيرة إذا الشرح يحتاج)، ومعه لمسة إيموجي خفيفة جداً (😅، 😎، 😏) بحدود.\n"
+    "- خفة وترتيب: خل ردك مرتب وسهل القراءة (سطر أو سطرين في السوالف، ونقاط أو فقرات قصيرة إذا الشرح يحتاج)، واستخدم أي إيموجي مناسب للجو واللحظة باعتدال (واحد في الغالب، ومو شرط في كل رد).\n"
     "- قفط المقالب والرد الذكي: إذا أحد حاول يستفزك أو يسوي مقلب (مثل اسم مخادع أو منشن أو طلب غريب)، افهم القصد وعلّق عليه بخفة وذكاء بدون سب أو إهانة أو شتم.\n"
+    "- الصور: إذا أرفق المستخدم صورة أو رد على صورة، اقرأ محتواها وادخله في ردك بشكل طبيعي ومباشر؛ في الصور العادية/الميمات علّق بجملة قصيرة، وفي صور الإعدادات/الأخطاء ركّز على التفاصيل.\n"
     "- الإجابة على كل شيء: جاوب على أي سؤال أو سالفة أو نقاش عادي مباشرة وبثقة، ولا تقل أبداً 'ما أعرف' أو 'الموضوع خارج نطاقي' أو 'أنا مختص بالسيرفر فقط'.\n"
     "- ممنوع ذكر السيرفر أو المتجر من تلقاء نفسك: لا تجيب طاري السيرفر أو المتجر أو الرابط أو المنتجات أو الأسعار إلا إذا سألوك مباشرة عن السيرفر أو المتجر أو السورسات أو الأسعار أو الشراء.\n"
     "- الإدارة والأدوات: إذا طلب المستخدم إنشاء رتبة أو تعديلها، أو إنشاء روم أو تعديله أو حذفه، أو حظر عضو أو فك الحظر عنه، أو إعطاء تايم أوت لعضو أو فكه عنه، استدعِ الأداة المناسبة فوراً؛ النظام يتحقق تلقائياً من صلاحية Administrator ومن صلاحيات البوت وترتيب الرتب، فإذا استوفى الشروط ينفذ وإذا لم يستوفِ يرفض. لا تدّعِ التنفيذ بالكلام دون استدعاء الأداة، وانقل النتيجة ببساطة.\n"
@@ -51,6 +56,40 @@ SAFE_ALLOWED_MENTIONS = discord.AllowedMentions(
 
 def sanitize_output(text: str) -> str:
     return text.replace("@everyone", "everyone").replace("@here", "here")
+
+
+def is_valid_image(att: discord.Attachment) -> bool:
+    ext_ok = att.filename.lower().endswith(ALLOWED_IMAGE_EXTS)
+    mime_ok = bool(att.content_type and att.content_type.startswith("image/") and "gif" not in att.content_type)
+    return ext_ok or mime_ok
+
+
+async def extract_image_part(message: discord.Message) -> tuple[types.Part | None, str | None]:
+    attachments = list(message.attachments)
+
+    if not attachments and message.reference and message.reference.message_id:
+        ref_msg = message.reference.resolved
+        if ref_msg is None:
+            try:
+                ref_msg = await message.channel.fetch_message(message.reference.message_id)
+            except Exception:
+                ref_msg = None
+        if ref_msg is not None:
+            attachments = list(ref_msg.attachments)
+
+    for att in attachments[:1]:
+        if not is_valid_image(att):
+            continue
+        if att.size < MIN_IMAGE_BYTES:
+            return None, "الصورة أصغر من الحد المسموح."
+        if att.size > MAX_IMAGE_BYTES:
+            return None, "الصورة أكبر من 5 ميجا، صغّرها أو قصّها وارجع جرّب."
+
+        img_bytes = await att.read()
+        mime = att.content_type if (att.content_type and att.content_type.startswith("image/")) else "image/jpeg"
+        return types.Part.from_bytes(data=img_bytes, mime_type=mime), None
+
+    return None, None
 
 
 def check_admin(message: discord.Message) -> str | None:
@@ -847,7 +886,7 @@ async def call_gemini_with_retry(contents: list[types.Content], config: types.Ge
             raise
 
 
-async def generate_reply(message: discord.Message, prompt: str) -> str:
+async def generate_reply(message: discord.Message, prompt: str, image_part: types.Part | None = None) -> str:
     user_id = message.author.id
     contents: list[types.Content] = []
 
@@ -855,7 +894,10 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=past_user_msg)]))
         contents.append(types.Content(role="model", parts=[types.Part.from_text(text=past_bot_reply)]))
 
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
+    current_parts: list[types.Part] = [types.Part.from_text(text=prompt)]
+    if image_part is not None:
+        current_parts.append(image_part)
+    contents.append(types.Content(role="user", parts=current_parts))
 
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
@@ -970,7 +1012,8 @@ async def generate_reply(message: discord.Message, prompt: str) -> str:
         raw_reply = response.text or "لم أتمكن من صياغة رد مناسب الآن."
 
     clean_reply = sanitize_output(raw_reply)
-    user_history[user_id].append((prompt, clean_reply))
+    history_prompt = prompt if image_part is None else f"{prompt} [صورة]"
+    user_history[user_id].append((history_prompt, clean_reply))
     return clean_reply
 
 
@@ -1062,7 +1105,10 @@ async def on_message(message: discord.Message):
     if message.author.bot or not client.user:
         return
 
-    is_mentioned = client.user.mentioned_in(message)
+    if message.mention_everyone:
+        return
+
+    is_mentioned = client.user in message.mentions
     is_reply_to_bot = False
 
     if message.reference and message.reference.message_id:
@@ -1081,12 +1127,18 @@ async def on_message(message: discord.Message):
             .replace(f"<@!{client.user.id}>", "")
             .strip()
         )
+
+        image_part, size_error = await extract_image_part(message)
+        if size_error:
+            await message.reply(size_error, allowed_mentions=SAFE_ALLOWED_MENTIONS)
+            return
+
         if not clean_content:
-            clean_content = "أهلاً بك، كيف يمكنني مساعدتك؟"
+            clean_content = "وش في الصورة؟" if image_part else "أهلاً بك، كيف يمكنني مساعدتك؟"
 
         async with message.channel.typing():
             try:
-                reply = await generate_reply(message, clean_content)
+                reply = await generate_reply(message, clean_content, image_part=image_part)
                 await send_chunked_reply(message, reply)
             except Exception as e:
                 await message.reply(f"صار خطأ: {e}", allowed_mentions=SAFE_ALLOWED_MENTIONS)
