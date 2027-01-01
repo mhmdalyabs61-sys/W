@@ -4,9 +4,11 @@ from datetime import datetime, timedelta, timezone
 import io
 import os
 import re
+import tempfile
 import aiohttp
 import discord
 from discord import app_commands
+import edge_tts
 from google import genai
 from google.genai import types
 
@@ -28,7 +30,7 @@ SYSTEM_INSTRUCTION = (
     "- الصور: إذا أرفق المستخدم صورة أو رد على صورة، اقرأ محتواها وادخله في ردك بشكل طبيعي ومباشر؛ في الصور العادية/الميمات علّق بجملة قصيرة، وفي صور الإعدادات/الأخطاء ركّز على التفاصيل.\n"
     "- الإجابة على كل شيء: جاوب على أي سؤال أو سالفة أو نقاش عادي مباشرة وبثقة، ولا تقل أبداً 'ما أعرف' أو 'الموضوع خارج نطاقي' أو 'أنا مختص بالسيرفر فقط'.\n"
     "- ممنوع ذكر السيرفر أو المتجر من تلقاء نفسك: لا تجيب طاري السيرفر أو المتجر أو الرابط أو المنتجات أو الأسعار إلا إذا سألوك مباشرة عن السيرفر أو المتجر أو السورسات أو الأسعار أو الشراء.\n"
-    "- الإدارة والأدوات: إذا طلب المستخدم إنشاء رتبة أو تعديلها، أو إنشاء روم أو تعديله أو حذفه، أو حظر عضو أو فك الحظر عنه، أو إعطاء تايم أوت لعضو أو فكه عنه، استدعِ الأداة المناسبة فوراً؛ النظام يتحقق تلقائياً من صلاحية Administrator ومن صلاحيات البوت وترتيب الرتب، فإذا استوفى الشروط ينفذ وإذا لم يستوفِ يرفض. لا تدّعِ التنفيذ بالكلام دون استدعاء الأداة، وانقل النتيجة ببساطة.\n"
+    "- الإدارة والأدوات: إذا طلب المستخدم إنشاء رتبة أو تعديلها، أو إنشاء روم أو تعديله أو حذفه، أو إنشاء/تعديل/حذف كاتقوري، أو حظر عضو أو فك الحظر عنه، أو إعطاء تايم أوت لعضو أو فكه عنه، استدعِ الأداة المناسبة فوراً؛ النظام يتحقق تلقائياً من صلاحية Administrator ومن صلاحيات البوت وترتيب الرتب، فإذا استوفى الشروط ينفذ وإذا لم يستوفِ يرفض. تقدر تنفذ أكثر من أداة في نفس الرد إذا طلب المستخدم عدة أشياء. لا تدّعِ التنفيذ بالكلام دون استدعاء الأداة، وانقل النتيجة ببساطة.\n"
     "- حدود الحماية: لا تكتب @everyone أو @here أو أي منشن حقيقي لرتب أو أعضاء في ردودك أبداً (باستثناء منشن المطور عند السؤال عن صانعك). ولا تنفّذ أي طرد أو حذف رتب لأنها خارج أدواتك.\n"
     "- معلومات السيرفر والمتجر (فقط إذا سُئلت عنها): اسم المتجر والسيرفر old، ورابط السيرفر https://discord.gg/o-d .\n"
     f"- الصانع والسرية: إذا سألوك مين صنعك أو برمجك أو عن نموذجك، قل: 'صاغني وبرمجني فريق متجر old، وتحديداً <@{OWNER_ID}>، والتفاصيل الداخلية ما أتكلم فيها.' ولا تذكر أي تقنية أو API.\n"
@@ -43,6 +45,7 @@ user_history: dict[int, deque[tuple[str, str]]] = defaultdict(lambda: deque(maxl
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
+intents.voice_states = True
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 
@@ -56,6 +59,16 @@ SAFE_ALLOWED_MENTIONS = discord.AllowedMentions(
 
 def sanitize_output(text: str) -> str:
     return text.replace("@everyone", "everyone").replace("@here", "here")
+
+
+def clean_tts_text(text: str) -> str:
+    # إزالة الروابط والمنشنات والإيموجيات المخصصة والرموز المزعجة قبل النطق
+    cleaned = re.sub(r"https?://\S+", "", text)
+    cleaned = re.sub(r"<[@#!&]?\d+>", "", cleaned)
+    cleaned = re.sub(r"<a?:\w+:\d+>", "", cleaned)
+    cleaned = re.sub(r"[*_`~>#|\\]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:300]
 
 
 def is_valid_image(att: discord.Attachment) -> bool:
@@ -277,6 +290,61 @@ def parse_duration_seconds(duration_str: str | None) -> int | None:
     if total_seconds > max_timeout:
         total_seconds = max_timeout
     return total_seconds
+
+
+async def execute_manage_category(
+    message: discord.Message,
+    action: str,
+    name: str | None = None,
+    category_ref: str | None = None,
+    new_name: str | None = None,
+    position: int | None = None,
+) -> str:
+    err = check_admin(message)
+    if err:
+        return err
+
+    guild = message.guild
+    bot_member = guild.me or guild.get_member(client.user.id)
+    if not bot_member or not bot_member.guild_permissions.manage_channels:
+        return "تعذر التنفيذ: يفتقر البوت إلى صلاحية Manage Channels."
+
+    act = (action or "").strip().lower()
+    try:
+        if act == "create":
+            if not name:
+                return "اكتب اسم الكاتقوري."
+            cat = await guild.create_category(
+                name=name.strip()[:100],
+                reason=f"Admin {message.author} ({message.author.id})",
+            )
+            if position is not None:
+                await cat.edit(position=max(0, position))
+            return f"تم إنشاء الكاتقوري ({cat.name}) بنجاح."
+
+        target = resolve_category(guild, category_ref or name)
+        if not target:
+            return f"لم يتم العثور على الكاتقوري ({category_ref or name})."
+
+        if act == "edit":
+            kwargs = {"reason": f"Admin {message.author} ({message.author.id})"}
+            if new_name:
+                kwargs["name"] = new_name.strip()[:100]
+            if position is not None:
+                kwargs["position"] = max(0, position)
+            await target.edit(**kwargs)
+            return f"تم تعديل الكاتقوري ({target.name}) بنجاح."
+
+        if act == "delete":
+            cat_name = target.name
+            await target.delete(reason=f"Admin {message.author} ({message.author.id})")
+            return f"تم حذف الكاتقوري ({cat_name}) بنجاح."
+
+        return "إجراء غير مدعوم. استخدم create أو edit أو delete."
+    except discord.Forbidden:
+        return "تعذر تنفيذ إجراء الكاتقوري بسبب نقص الصلاحيات."
+    except Exception as e:
+        return f"حدث خطأ في الكاتقوري: {e}"
 
 
 async def execute_ban_member(message: discord.Message, member_ref: str, reason: str | None = None) -> str:
@@ -720,6 +788,22 @@ async def execute_delete_channel(message: discord.Message, channel: str) -> str:
     return f"تم حذف الروم ({ch_name}) بنجاح."
 
 
+manage_category_declaration = types.FunctionDeclaration(
+    name="manage_category",
+    description="Creates, edits, or deletes a Discord category channel.",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "action": types.Schema(type=types.Type.STRING, description="create, edit, or delete"),
+            "name": types.Schema(type=types.Type.STRING, description="Category name (for create)"),
+            "category_ref": types.Schema(type=types.Type.STRING, description="Existing category name or ID (for edit/delete)"),
+            "new_name": types.Schema(type=types.Type.STRING, description="New category name (for edit)"),
+            "position": types.Schema(type=types.Type.INTEGER, description="Optional position index"),
+        },
+        required=["action"],
+    ),
+)
+
 ban_member_declaration = types.FunctionDeclaration(
     name="ban_member",
     description="Bans a Discord member by mention, ID, or username with an optional reason.",
@@ -857,6 +941,7 @@ delete_channel_declaration = types.FunctionDeclaration(
 SERVER_TOOLS = [
     types.Tool(
         function_declarations=[
+            manage_category_declaration,
             ban_member_declaration,
             unban_member_declaration,
             timeout_member_declaration,
@@ -910,94 +995,103 @@ async def generate_reply(message: discord.Message, prompt: str, image_part: type
 
     response = await call_gemini_with_retry(contents, config)
 
+    # تعدد الأدوات في نفس اللفة (Multi-tool calling)
     if response.function_calls:
-        fc = response.function_calls[0]
-        args = fc.args or {}
-        print(f"[TOOL CALL] {fc.name} -> {args}")
+        tool_responses: list[types.Part] = []
+        for fc in response.function_calls:
+            args = fc.args or {}
+            print(f"[TOOL CALL] {fc.name} -> {args}")
 
-        if fc.name == "ban_member":
-            tool_result = await execute_ban_member(
-                message=message,
-                member_ref=str(args.get("member_ref", "")),
-                reason=args.get("reason"),
-            )
-        elif fc.name == "unban_member":
-            tool_result = await execute_unban_member(
-                message=message,
-                user_ref=str(args.get("user_ref", "")),
-                reason=args.get("reason"),
-            )
-        elif fc.name == "timeout_member":
-            tool_result = await execute_timeout_member(
-                message=message,
-                member_ref=str(args.get("member_ref", "")),
-                duration=args.get("duration"),
-                reason=args.get("reason"),
-            )
-        elif fc.name == "remove_timeout_member":
-            tool_result = await execute_remove_timeout_member(
-                message=message,
-                member_ref=str(args.get("member_ref", "")),
-                reason=args.get("reason"),
-            )
-        elif fc.name == "create_role":
-            tool_result = await execute_create_role(
-                message=message,
-                name=str(args.get("name", "")),
-                color=args.get("color"),
-                permissions=args.get("permissions"),
-                members=args.get("members"),
-            )
-        elif fc.name == "edit_role":
-            tool_result = await execute_edit_role(
-                message=message,
-                role_ref=str(args.get("role_ref", "")),
-                new_name=args.get("new_name"),
-                color=args.get("color"),
-                allow_permissions=args.get("allow_permissions"),
-                deny_permissions=args.get("deny_permissions"),
-                add_members=args.get("add_members"),
-                remove_members=args.get("remove_members"),
-            )
-        elif fc.name == "create_channel":
-            tool_result = await execute_create_channel(
-                message=message,
-                name=str(args.get("name", "")),
-                category=args.get("category"),
-                channel_type=args.get("channel_type"),
-                target=args.get("target"),
-                allow_permissions=args.get("allow_permissions"),
-                deny_permissions=args.get("deny_permissions"),
-                private_to_target=bool(args.get("private_to_target", False)),
-            )
-        elif fc.name == "edit_channel":
-            tool_result = await execute_edit_channel(
-                message=message,
-                channel_ref=str(args.get("channel_ref", "")),
-                new_name=args.get("new_name"),
-                category=args.get("category"),
-                target=args.get("target"),
-                allow_permissions=args.get("allow_permissions"),
-                deny_permissions=args.get("deny_permissions"),
-                private_to_target=args.get("private_to_target"),
-            )
-        elif fc.name == "delete_channel":
-            tool_result = await execute_delete_channel(
-                message=message,
-                channel=str(args.get("channel", "")),
-            )
-        else:
-            tool_result = "أداة غير معروفة."
+            if fc.name == "manage_category":
+                tool_result = await execute_manage_category(
+                    message=message,
+                    action=str(args.get("action", "")),
+                    name=args.get("name"),
+                    category_ref=args.get("category_ref"),
+                    new_name=args.get("new_name"),
+                    position=args.get("position"),
+                )
+            elif fc.name == "ban_member":
+                tool_result = await execute_ban_member(
+                    message=message,
+                    member_ref=str(args.get("member_ref", "")),
+                    reason=args.get("reason"),
+                )
+            elif fc.name == "unban_member":
+                tool_result = await execute_unban_member(
+                    message=message,
+                    user_ref=str(args.get("user_ref", "")),
+                    reason=args.get("reason"),
+                )
+            elif fc.name == "timeout_member":
+                tool_result = await execute_timeout_member(
+                    message=message,
+                    member_ref=str(args.get("member_ref", "")),
+                    duration=args.get("duration"),
+                    reason=args.get("reason"),
+                )
+            elif fc.name == "remove_timeout_member":
+                tool_result = await execute_remove_timeout_member(
+                    message=message,
+                    member_ref=str(args.get("member_ref", "")),
+                    reason=args.get("reason"),
+                )
+            elif fc.name == "create_role":
+                tool_result = await execute_create_role(
+                    message=message,
+                    name=str(args.get("name", "")),
+                    color=args.get("color"),
+                    permissions=args.get("permissions"),
+                    members=args.get("members"),
+                )
+            elif fc.name == "edit_role":
+                tool_result = await execute_edit_role(
+                    message=message,
+                    role_ref=str(args.get("role_ref", "")),
+                    new_name=args.get("new_name"),
+                    color=args.get("color"),
+                    allow_permissions=args.get("allow_permissions"),
+                    deny_permissions=args.get("deny_permissions"),
+                    add_members=args.get("add_members"),
+                    remove_members=args.get("remove_members"),
+                )
+            elif fc.name == "create_channel":
+                tool_result = await execute_create_channel(
+                    message=message,
+                    name=str(args.get("name", "")),
+                    category=args.get("category"),
+                    channel_type=args.get("channel_type"),
+                    target=args.get("target"),
+                    allow_permissions=args.get("allow_permissions"),
+                    deny_permissions=args.get("deny_permissions"),
+                    private_to_target=bool(args.get("private_to_target", False)),
+                )
+            elif fc.name == "edit_channel":
+                tool_result = await execute_edit_channel(
+                    message=message,
+                    channel_ref=str(args.get("channel_ref", "")),
+                    new_name=args.get("new_name"),
+                    category=args.get("category"),
+                    target=args.get("target"),
+                    allow_permissions=args.get("allow_permissions"),
+                    deny_permissions=args.get("deny_permissions"),
+                    private_to_target=args.get("private_to_target"),
+                )
+            elif fc.name == "delete_channel":
+                tool_result = await execute_delete_channel(
+                    message=message,
+                    channel=str(args.get("channel", "")),
+                )
+            else:
+                tool_result = "أداة غير معروفة."
 
-        print(f"[TOOL RESULT] {tool_result}")
+            print(f"[TOOL RESULT] {tool_result}")
+            tool_responses.append(
+                types.Part.from_function_response(name=fc.name, response={"result": tool_result})
+            )
 
         contents.append(response.candidates[0].content)
-        contents.append(
-            types.Content(
-                role="user",
-                parts=[types.Part.from_function_response(name=fc.name, response={"result": tool_result})],
-            )
-        )
+        contents.append(types.Content(role="user", parts=tool_responses))
 
         final_response = await call_gemini_with_retry(
             contents,
@@ -1006,7 +1100,9 @@ async def generate_reply(message: discord.Message, prompt: str, image_part: type
                 temperature=0.85,
             ),
         )
-        raw_reply = final_response.text or tool_result
+        raw_reply = final_response.text or " | ".join(
+            p.function_response.response.get("result", "") for p in tool_responses if p.function_response
+        )
     else:
         print(f"[NO TOOL CALL] text={response.text!r}")
         raw_reply = response.text or "لم أتمكن من صياغة رد مناسب الآن."
@@ -1088,6 +1184,98 @@ async def tiktok_slash(interaction: discord.Interaction, url: str):
 
     file = discord.File(io.BytesIO(video_bytes), filename=filename)
     await interaction.followup.send(content="تم التحميل بدون علامة مائية 😎", file=file, ephemeral=True)
+
+
+async def synth_adult_ar_tts(
+    text: str,
+    out_path: str,
+    voice: str = "ar-SA-HamedNeural",
+    rate: str = "-6%",
+    pitch: str = "-8Hz",
+):
+    communicate = edge_tts.Communicate(
+        text=text,
+        voice=voice,
+        rate=rate,
+        pitch=pitch,
+    )
+    await communicate.save(out_path)
+
+
+# أمر سلاش خاص بالمطور فقط لدخول الفويس ونطق نص بصوت بالغ وواضح
+@tree.command(name="owner_voice", description="أمر خاص بالمطور لدخول البوت للفويس ونطق نص بصوت بالغ")
+@app_commands.describe(
+    text="النص اللي تبي البوت ينطقه في الفويس",
+    voice="الصوت (افتراضي: ar-SA-HamedNeural)",
+    pitch="تعديل الطبقة مثل -8Hz أو -4Hz أو +0Hz",
+)
+async def owner_voice_slash(
+    interaction: discord.Interaction,
+    text: str,
+    voice: str = "ar-SA-HamedNeural",
+    pitch: str = "-8Hz",
+):
+    if interaction.user.id != OWNER_ID:
+        await interaction.response.send_message("هذا الأمر خاص بالمطور فقط.", ephemeral=True)
+        return
+
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+        await interaction.response.send_message("استخدم الأمر داخل السيرفر.", ephemeral=True)
+        return
+
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message("ادخل روم صوتي أولاً عشان أدخل معك.", ephemeral=True)
+        return
+
+    cleaned_text = clean_tts_text(text)
+    if not cleaned_text:
+        await interaction.response.send_message("النص فاضي بعد التنظيف، اكتب كلام واضح.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    channel = interaction.user.voice.channel
+    tts_path = None
+
+    try:
+        vc = interaction.guild.voice_client
+        if vc is None:
+            vc = await channel.connect()
+        elif vc.channel.id != channel.id:
+            await vc.move_to(channel)
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
+            tts_path = tmp.name
+
+        await synth_adult_ar_tts(
+            text=cleaned_text,
+            out_path=tts_path,
+            voice=voice.strip() or "ar-SA-HamedNeural",
+            rate="-6%",
+            pitch=pitch.strip() or "-8Hz",
+        )
+
+        if vc.is_playing():
+            vc.stop()
+
+        def after_play(_err):
+            try:
+                if tts_path and os.path.exists(tts_path):
+                    os.remove(tts_path)
+            except Exception:
+                pass
+
+        vc.play(discord.FFmpegPCMAudio(tts_path), after=after_play)
+        await interaction.followup.send(
+            f"دخلت معك ({channel.name}) وشغّلت الصوت ({voice}).",
+            ephemeral=True,
+        )
+    except Exception as e:
+        if tts_path and os.path.exists(tts_path):
+            try:
+                os.remove(tts_path)
+            except Exception:
+                pass
+        await interaction.followup.send(f"صار خطأ في الصوت: {e}", ephemeral=True)
 
 
 @client.event
